@@ -5,8 +5,8 @@
 ## 安装与更新
 
 - **本地安装**　用文本编辑器打开 [FocusWeb.user.js](./FocusWeb.user.js)，复制全文。在 Edge 的扩展菜单中打开 Tampermonkey，新建脚本，替换编辑器里的全部内容并保存。检查脚本已启用，然后刷新目标网页。手机也可以将同一个文件传到本机，用文本编辑器复制到油猴。若浏览器只下载文件，用这个方法即可。
-- **GitHub 发布后**　进入仓库的 `FocusWeb.user.js` 文件，点 **Raw**，在油猴安装页核对名称和权限后安装。地址格式为 `https://raw.githubusercontent.com/<账号>/<仓库>/main/FocusWeb.user.js`。这是模板，当前没有发布地址。私有仓库需要访问权限，不要把访问令牌写进脚本。
-- **更新**　先导出备份。在油猴里检查更新，或重新打开同一 Raw 地址核对版本并更新。手动安装的用户可编辑原脚本，替换全文并保存，避免同时启用两份。当前版本为 `1.0.0`，发布者每次更新应递增 [@version](https://www.tampermonkey.net/documentation.php?locale=en&q=version)，保留名称及命名空间，再重新生成成品。仓库确认前未写入 [@updateURL 和 @downloadURL](https://www.tampermonkey.net/documentation.php?locale=en&q=update_url)。日后可将两者设为稳定、可访问的同一 Raw 地址。
+- **GitHub 一键安装**　先启用 Tampermonkey，然后点击 [安装 FocusWeb](https://raw.githubusercontent.com/22mm33456/FocusWeb/main/FocusWeb.user.js)，在油猴安装页核对名称和权限后安装。
+- **更新**　先导出备份。在油猴里检查更新，或重新打开同一 Raw 地址核对版本并更新。手动安装的用户可编辑原脚本，替换全文并保存，避免同时启用两份。当前版本为 `1.0.0`，发布者每次更新应递增 [@version](https://www.tampermonkey.net/documentation.php?locale=en&q=version)，保留名称及命名空间，再重新生成成品。已配置 [@updateURL 和 @downloadURL](https://www.tampermonkey.net/documentation.php?locale=en&q=update_url)，安装后可从同一 Raw 地址检查更新。
 - 若找不到 **F**，先在普通 B 站网页重新加载，检查 Tampermonkey 是否获准在该网站执行用户脚本。浏览器内部页面、扩展商店与嵌入框架不适用。
 
 ## 第一次使用

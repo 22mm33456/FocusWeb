@@ -2,6 +2,8 @@
 // @name         FocusWeb · 网页专注
 // @namespace    focusweb.local
 // @version      1.0.0
+// @updateURL    https://raw.githubusercontent.com/22mm33456/FocusWeb/main/FocusWeb.user.js
+// @downloadURL  https://raw.githubusercontent.com/22mm33456/FocusWeb/main/FocusWeb.user.js
 // @description  本地管理网站屏蔽、重定向与哔哩哔哩推荐隐藏
 // @match        http://*/*
 // @match        https://*/*
