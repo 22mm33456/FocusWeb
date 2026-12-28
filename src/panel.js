@@ -56,6 +56,30 @@ output.error { background:#ffece6; color:#942f18; }
   display:grid; place-items:center; overflow:auto; }
 .cover section { width:min(360px,100%); padding:28px; }
 .cover h2 { margin:22px 0 6px; font-size:23px; }
+.end { display:flex; flex-direction:column; align-items:center; gap:20px;
+  background:#181a1b; color:white; font:16px/1.6 Arial,sans-serif; text-align:center;
+  padding:clamp(12px,3vh,34px) 18px max(22px,env(safe-area-inset-bottom)); overscroll-behavior:contain; }
+.end article { max-width:720px; width:100%; }
+.end h1 { margin:0 0 22px; font-size:clamp(23px,4vw,32px); line-height:1.5; }
+.end p { font:inherit; color:inherit; margin:16px 0; }
+.end ul { display:inline-block; text-align:left; margin:0; padding-left:22px; }
+.end li { padding:2px 0; }
+.end small { font:14px/1.6 Arial,sans-serif; color:#bbc2c5; }
+.end footer { margin-top:auto; width:min(390px,100%); }
+.end button { color:#fff; background:transparent; border:1px solid #808486; border-radius:6px; }
+.end .manage { border:0; color:#bbc2c5; text-decoration:underline; text-underline-offset:4px; }
+.end button:hover, .end button[aria-pressed=true], .end .confirm { color:#181a1b; background:#fff; }
+.end .request { min-width:172px; font-size:16px; letter-spacing:2px; }
+.end button:disabled { color:#aaa; background:#333; cursor:default; }
+.end .times { display:grid; grid-template-columns:repeat(4,1fr); gap:7px; }
+.times button { padding:8px 2px; font-weight:400; }
+.end .buttons { margin-top:12px; }
+.end article, .end footer { flex:none; }
+.quick { width:100%; background:#153f3f; color:white; margin-top:10px; }
+@media(max-width:530px) {
+  .end { font-size:14px; gap:12px; }
+  .end p { margin:13px 0; }
+}
 @media(max-width:530px) {
   dialog { margin:auto auto 0; width:100%; border-radius:20px 20px 0 0; padding-bottom:env(safe-area-inset-bottom); }
   main { padding:12px; }
@@ -138,15 +162,25 @@ function createPanel(root, read, write) {
     const setting = (key, label) => toggle(label, cfg[key], v => save({...cfg, [key]:v}));
     const scope = pick({bili:'仅 B 站', all:'所有网站', none:'隐藏浮钮'}, cfg.button);
     scope.onchange = () => save({...cfg, button:scope.value});
+    const site = siteFor(location.hostname);
+    const active = cfg.rules.find(r => r.action === 'quick' && r.enabled && r.from === site.from && r.scope === site.scope);
+    const quick = node('section',node('b',site.from),
+      node('p', (site.scope === 'domain' ? '含所有子域' : '仅当前主机') +
+        (cfg.paused ? ' · 屏蔽时将恢复全部功能' : ' · 持续生效，可申请限时重连')));
+    if (active?.until > Date.now() && !cfg.paused) {
+      quick.append(node('p','临时访问至 ' + new Date(active.until).toLocaleTimeString()));
+    }
+    quick.append(button('快捷屏蔽当前网站', () => {
+      if (save(quickBlock(cfg,site))) dialog.close();
+    },'quick'));
     main.append(
+      quick,
       node('section', setting('paused','暂停全部功能'),
-        node('p', cfg.paused ? '已暂停，恢复后按原配置运行。' : '更改立即保存，其他标签页刷新后生效。')),
+        node('p', cfg.paused ? '已暂停，恢复后按原配置运行。' : '更改立即保存，并同步到本机其他标签页。')),
       node('section', node('h2','哔哩哔哩'), node('p','专注预设会隐藏两类推荐，保留搜索和播放。'),
         row(button('开启专注预设', () => save({...cfg, home:true, related:true},
           cfg.paused ? '预设已保存，当前仍暂停。' : '已开启两类推荐隐藏。'), 'primary')),
-        setting('home','隐藏首页推荐'), setting('related','隐藏播放页相关推荐'),
-        setting('mobileBlock','手机上屏蔽整个 B 站'),
-        node('p','整站屏蔽包括动态、搜索、视频及所有子域，优先于其他功能。')),
+        setting('home','隐藏首页推荐'), setting('related','隐藏播放页相关推荐')),
       node('section', field('浮动按钮',scope), node('p','隐藏后可从油猴菜单重新打开设置。')));
   }
   function rules(cfg) {
@@ -154,11 +188,15 @@ function createPanel(root, read, write) {
       row(button('添加规则', () => edit(cfg), 'primary'))));
     if (!cfg.rules.length) main.append(node('section',node('p','还没有规则。可以屏蔽一个站点，或把首页跳转到关注动态。')));
     cfg.rules.forEach((rule, i) => {
-      const change = patch => save({...cfg, rules:cfg.rules.map((r,j) => i === j ? {...r,...patch} : r)});
-      const item = node('section', toggle((rule.action === 'block' ? '屏蔽' : '重定向') +
+      const change = patch => save({...cfg, rules:cfg.rules.map((r,j) => i === j ? {...permanent(r),...patch} : r)});
+      const item = node('section', toggle(({quick:'快捷屏蔽',block:'屏蔽',redirect:'重定向'})[rule.action] +
         ' · ' + scopes[rule.scope], rule.enabled, v => change({enabled:v})), node('b',rule.from));
+      if (rule.until > Date.now()) item.append(node('p','临时访问至 ' + new Date(rule.until).toLocaleString()),
+        button('立即恢复屏蔽', () => change({})));
       if (rule.to) item.append(node('p','→ ' + rule.to));
-      const actions = row(button('编辑', () => edit(cfg, i)), button('删除', () => {
+      const actions = row();
+      if (rule.action !== 'quick') actions.append(button('编辑', () => edit(cfg, i)));
+      actions.append(button('删除', () => {
         actions.replaceChildren(button('确认删除', () => save({...cfg, rules:cfg.rules.filter((_,j) => i !== j)}),
           'danger'), button('取消', () => display(1)));
       }, 'danger'));
@@ -218,7 +256,7 @@ function createPanel(root, read, write) {
     area.oninput = () => { preview.replaceChildren(); message(''); };
     main.append(node('section',node('h2','本地备份'),node('p','配置可能包含私人网址，请妥善保管。只导入可信来源的配置。'),
       area, row(button('导出 JSON', () => {
-        area.value = JSON.stringify(cfg,null,2);
+        area.value = JSON.stringify({...cfg,rules:cfg.rules.map(permanent)},null,2);
         area.oninput(); area.focus(); area.select();
         message('已选中配置，可复制到本地保存。');
       }),button('检查导入', () => {
@@ -227,7 +265,7 @@ function createPanel(root, read, write) {
           const count = next.rules.filter(r => r.enabled && r.action === 'redirect').length;
           message('');
           preview.replaceChildren(node('p','将覆盖全部设置。共 ' + next.rules.length + ' 条规则，'
-            + count + ' 条跳转启用。手机整站屏蔽' + (next.mobileBlock ? '开启' : '关闭') + '。'),
+            + count + ' 条跳转启用。导入会结束当前临时授权。'),
             button('确认覆盖并应用', () => save(next,'导入成功。'),'danger'));
         } catch (e) { preview.replaceChildren(); message(e.message,true); }
       },'primary')),preview));
@@ -236,30 +274,73 @@ function createPanel(root, read, write) {
     display(index);
     if (!dialog.open) dialog.showModal();
   }
-  dialog.onclose = () => main.replaceChildren();
+  dialog.onclose = () => { if (!dialog.open) main.replaceChildren(); };
   for (const type of ['keydown','keyup','keypress','input','paste','copy','cut']) {
     root.addEventListener(type, e => e.stopPropagation());
+  }
+  function limit(rule) {
+    const pair = (zh,en) => node('p',zh,node('br'),node('span',en));
+    const scope = rule.scope === 'domain' ? rule.from + ' 及其子域' :
+      rule.scope === 'host' ? rule.from : location.hostname + ' · ' + scopes[rule.scope];
+    const footer = node('footer');
+    function request() {
+      const apply = button('确认重连', () => {
+        try { write(validate(reconnect(read(),rule,chosen))); }
+        catch (e) { note.textContent = e.message; }
+      },'confirm');
+      apply.disabled = true;
+      let chosen;
+      const note = node('small','仅对本条规则生效，到期自动断开。');
+      const choices = styled('div','times');
+      for (const minutes of durations) {
+        const choice = button(minutes + ' 分钟', () => {
+          chosen = minutes;
+          for (const child of choices.children) child.setAttribute('aria-pressed',String(child === choice));
+          apply.disabled = false;
+        });
+        choice.setAttribute('aria-pressed','false');
+        choices.append(choice);
+      }
+      footer.replaceChildren(node('b','请选择允许访问的时间'),note,choices,
+        row(button('取消',() => restore(true)),apply));
+      choices.firstChild.focus();
+      footer.scrollIntoView({block:'nearest'});
+    }
+    function restore(focus) {
+      const trigger = button('申请重连',request,'request');
+      footer.replaceChildren(trigger);
+      if (focus) trigger.focus();
+    }
+    restore(false);
+    const article = node('article',
+      node('h1','今天就到这里吧。',node('br'),'The End of the Internet'),
+      pair('你已经翻到了本站的最后一页。','You’ve reached the last page of this site.'),
+      pair('这里没有下一条，也不用再往下滑了。','There’s nothing more to scroll through.'),
+      pair('把接下来的几分钟留给自己吧。','Take the next few minutes for yourself.'),
+      node('ul',node('li','去窗边看看远处 · Look out the window'),
+        node('li','喝一杯水 · Have a glass of water'),
+        node('li','翻几页书 · Read a few pages')),
+      pair('等你想好要做什么，再回来。','Come back when you know what you’re here for.'),
+      node('small','当前网站 · ' + location.hostname),
+      node('small',(rule.action === 'quick' ? '快捷屏蔽' : '屏蔽规则') + ' · ' + scope),
+      button('管理设置',() => open(1),'manage'));
+    return styled('div','cover end',article,footer);
   }
   function show(showPin, blocked, warning = '') {
     pin.remove();
     cover?.remove();
-    if (blocked || warning) {
-      const detail = blocked ? (blocked.mobile ? '手机整站屏蔽已开启。' : '此页命中了你的屏蔽规则。') : warning;
-      const actions = row(button('管理设置', () => open(blocked && !blocked.mobile ? 1 : 0)));
-      if (blocked) actions.append(button('解除这条屏蔽', () => {
-        const cfg = read();
-        const next = blocked.mobile ? {...cfg,mobileBlock:false} :
-          {...cfg,rules:cfg.rules.map(r => r === blocked ? {...r,enabled:false} : r)};
-        if (!save(next)) {
-          const reason = status.textContent;
-          open();
-          message(reason, true);
-        }
-      }, 'primary'));
-      cover = styled('div','cover', node('section',brand(),node('h2',blocked ? '此页已屏蔽' : '已停止跳转'),
-        node('p',detail),actions));
+    if (blocked) {
+      if (dialog.open && !cover?.classList.contains('end')) dialog.close();
+      cover = limit(blocked);
       root.append(cover);
-    } else if (showPin) root.append(pin);
+    } else if (warning) {
+      cover = styled('div','cover', node('section',brand(),node('h2','已停止跳转'),
+        node('p',warning),row(button('管理设置', () => open(1)))));
+      root.append(cover);
+    } else {
+      cover = null;
+      if (showPin) root.append(pin);
+    }
   }
-  return {open,show};
+  return {open,show,sync:() => { if (dialog.open) display(tab); }};
 }

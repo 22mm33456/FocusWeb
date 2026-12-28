@@ -1,6 +1,7 @@
+import { siteFor } from '../src/site.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { defaults, decide, validate, parseConfig, matches } from '../src/rules.mjs';
+import { defaults, decide, validate, parseConfig, matches, quickBlock, reconnect, permanent } from '../src/rules.mjs';
 import { biliCSS } from '../src/bili.mjs';
 import { readFileSync } from 'node:fs';
 const rule = (scope,from,to='') => ({enabled:true,action:to?'redirect':'block',scope,from,to});
@@ -12,9 +13,9 @@ const a='https://www.bilibili.com/', b='https://t.bilibili.com/', c='https://exa
 test('defaults require explicit opt-in',()=>{
   const d=defaults();
   assert.deepEqual(d.rules,[]);
-  assert(!d.mobileBlock && !d.home && !d.related);
+  assert(d.button==="all" && !d.home && !d.related);
   assert.equal(biliCSS(d,new URL(a)),'');
-  assert.equal(decide(d,new URL(c),false).action,'pass');
+  assert.equal(decide(d,new URL(c)).action,'pass');
 });
 test('host, domain, IDN and label boundaries',()=>{
   const r=rule('domain','BiliBili.com.');
@@ -41,7 +42,7 @@ test('prefix uses path segment boundaries',()=>{
 test('block > redirect > cleanup, pause and first enabled redirect',()=>{
   const jump=page(a,b), block=rule('domain','bilibili.com');
   const d=settings(jump,block);
-  const run=()=>decide(d,new URL(a),false);
+  const run=()=>decide(d,new URL(a));
   assert.equal(run().action,'block');
   d.rules[1].enabled=false;
   assert.equal(run().to,b);
@@ -74,19 +75,65 @@ test('JSON roundtrip, strict validation and no mutation on failure',()=>{
   const d=settings(page(a,b),rule('domain','例子.测试'));
   const before=JSON.stringify(d);
   assert.deepEqual(parseConfig(before),d);
-  for(const patch of [{version:2},{button:'hi'},{extra:1},{home:0},{rules:{}},{rules:[null]},
+  for(const patch of [{version:3},{button:'hi'},{extra:1},{home:0},{rules:{}},{rules:[null]},
     {rules:[{...page(a,b),enabled:'false'}]},{rules:[{...page(a),scope:'constructor'}]},
     {rules:Array(301).fill(page(a))}]) assert.throws(()=>parseConfig(JSON.stringify({...d,...patch})));
   for (const input of ['{','null','[]','{"__proto__":{}}']) assert.throws(()=>parseConfig(input));
   assert.equal(JSON.stringify(d),before);
 });
-test('mobile setting and website scope',()=>{
-  const cfg={...defaults(),mobileBlock:true};
-  for(const url of [a,b,'https://m.bilibili.com/video/BV1']) {
-    assert.equal(decide(cfg,new URL(url),true).action,'block');
-    assert.equal(decide(cfg,new URL(url),false).action,'bili');
+test('upgrade preserves rules and discards phone restriction',()=>{
+  const cfg={...defaults(),version:1,button:'bili',mobileBlock:true,home:true,rules:[page(c),page(a,b)]};
+  const upgraded=parseConfig(JSON.stringify(cfg),true);
+  assert.deepEqual(upgraded.rules,cfg.rules);
+  assert.equal(upgraded.home,true);
+  assert.equal(upgraded.button,'all');
+  assert(!('mobileBlock' in upgraded));
+  assert.equal(decide(upgraded,new URL(b)).action,'bili');
+  assert.equal(parseConfig(JSON.stringify({...cfg,button:'none'}),true).button,'none');
+});
+test('registrable sites, private suffixes, wildcards and exceptions',()=>{
+  for(const [name,from] of Object.entries({
+    'Www.Bilibili.Com.':'bilibili.com', 'a.example.com.cn':'example.com.cn',
+    'video.news.example.co.uk':'example.co.uk', 'sub.one.github.io':'one.github.io',
+    'x.t.pages.dev':'t.pages.dev', 'a.b.ck':'a.b.ck', 'a.www.ck':'www.ck',
+    'www.city.kawasaki.jp':'city.kawasaki.jp'
+  })) assert.deepEqual(siteFor(name),{scope:'domain',from});
+  for (const name of ['localhost','127.0.0.1','[::1]','a.my.intranet','co.uk','com.cn','github.io','com','b.ck']) {
+    assert.deepEqual(siteFor(name),{scope:'host',from:name});
+    assert.doesNotThrow(()=>validate(quickBlock(defaults(),siteFor(name))));
+    assert.throws(()=>validate(quickBlock(defaults(),{scope:'domain',from:name})));
   }
-  assert.equal(decide(cfg,new URL('https://evilbilibili.com'),true).action,'pass');
+});
+test('quick block is idempotent and cannot match a sibling tenant',()=>{
+  const site=siteFor('sub.one.github.io');
+  const d=validate(quickBlock(quickBlock(defaults(),site),site));
+  assert.equal(d.rules.length,1);
+  for(const name of ['one.github.io','blog.one.github.io']) assert.equal(decide(d,new URL('http://'+name+'/test')).action,'block');
+  for(const name of ['two.github.io','otherone.github.io']) assert.equal(decide(d,new URL('https://'+name)).action,'pass');
+});
+test('absolute deadline, no automatic extension, backup excludes grants',()=>{
+  const site=siteFor('www.bilibili.com');
+  const d=validate(quickBlock(defaults(),site));
+  for (const minutes of [5,15,30,60]) {
+    const until=1000+minutes*60000;
+    const config=parseConfig(JSON.stringify(reconnect(d,d.rules[0],minutes,1000)),true);
+    assert.equal(decide(config,new URL(b),until-1).deadline,until);
+    assert.equal(decide(config,new URL(a),until).action,'block');
+    assert.throws(()=>reconnect(config,config.rules[0],minutes,until-1));
+    assert.throws(()=>parseConfig(JSON.stringify(config)));
+    assert.deepEqual(config.rules.map(permanent),d.rules);
+    assert.deepEqual(quickBlock(config,site),d);
+  }
+  for(const bad of [0,1,90,Infinity,null]) assert.throws(()=>reconnect(d,d.rules[0],bad));
+});
+test('allowance does not skip independent blocks or redirects',()=>{
+  const d=validate(quickBlock(settings(page(a,c),page(b)),siteFor('www.bilibili.com')));
+  const temp=reconnect(d,d.rules[2],5,0);
+  assert.equal(decide(temp,new URL(b),1).restriction.from,b);
+  assert.equal(decide(temp,new URL(a),1).to,c);
+  const two=reconnect(temp,temp.rules[1],15,2);
+  assert.equal(decide(two,new URL(b),3).deadline,300000);
+  assert.equal(decide(two,new URL(b),300000).restriction.action,'quick');
 });
 test('home and related are independent, scoped to applicable routes',()=>{
   for(const base of [a,'https://m.bilibili.com/']){
@@ -102,6 +149,6 @@ test('home and related are independent, scoped to applicable routes',()=>{
 test('no remote dependencies, network clients, or periodic timers',()=>{
   const src=readFileSync(new URL('../FocusWeb.user.js',import.meta.url),'utf8');
   assert.doesNotMatch(src,/@require|@connect|GM_xmlhttpRequest|fetch\s*\(|XMLHttpRequest|setInterval|WebSocket|sendBeacon/);
-  assert.doesNotMatch(src,/setTimeout/);
+  assert.equal(src.match(/setTimeout\(/g).length,1);
   assert.match(src,/@run-at\s+document-start/);
 });

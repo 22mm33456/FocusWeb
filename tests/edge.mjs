@@ -18,28 +18,45 @@ ${mobile ? '<div class="m-head"><div class="m-home"><div class="video-list" id="
 </div><script>window.ran=true</script></body></html>`;
 
 async function scenario(name, fn, options = {}) {
-  const {mobile=false, cfg=defaults(), closed=false} = options;
+  const {mobile=false, cfg=defaults(), closed=false, shared=false} = options;
   const ctx = await edge.newContext({viewport:mobile?{width:360,height:740}:{width:1280,height:800},
     ...(mobile ? {isMobile:true,hasTouch:true,userAgent:'Mozilla/5.0 (Linux; Android 14) Chrome/140 Mobile EdgA/140'} : {})});
   try {
     const page = await ctx.newPage();
+    if (shared) await ctx.clock.install({time:new Date('2026-12-28T12:00:00Z')});
+    let stored = JSON.stringify(cfg);
+    await ctx.exposeBinding('publish',async ({page:sender},value)=>{
+      stored=value;
+      await Promise.all(ctx.pages().filter(p=>p!==sender).map(p=>p.evaluate(v=>window.receive?.(v),value)));
+    });
     page.setDefaultTimeout(3200);
     const errors = [], requests = [];
-    page.on('pageerror', e => errors.push(String(e)));
-    await page.route('**/*', route => {
+    const monitor=p=>p.on('pageerror', e=>errors.push(String(e)));
+    monitor(page);
+    ctx.on('page',monitor);
+    await ctx.route('**/*', route => {
       requests.push(route.request().url());
-      return route.fulfill({contentType:'text/html; charset=utf-8',body:fixtures(mobile)});
+      return route.fulfill({contentType:'text/html; charset=utf-8',body:shared ? fixtures(mobile).replace("window.inHead=true","window.setup("+JSON.stringify(stored)+")") : fixtures(mobile)});
     });
     // 模拟油猴同步值、菜单与标签页回调。只为定位 UI，在部分用例中开放影子根。
-    await page.addInitScript({content:`
-      window.saved = sessionStorage.getItem("mockSettings") ?? ${JSON.stringify(JSON.stringify(cfg))};
+    await ctx.addInitScript({content:`
+      if (!/^https?:$/.test(location.protocol)) {} else {
+      window.setup=initial=>{
+      window.saved = initial ?? sessionStorage.getItem("mockSettings") ?? ${JSON.stringify(JSON.stringify(cfg))};
       window.GM_getValue = () => window.saved;
-      window.GM_setValue = (k,v) => { window.saved = v; sessionStorage.setItem("mockSettings",v) };
+      window.GM_setValue = (k,v) => { window.saved = v; sessionStorage.setItem("mockSettings",v); if (${shared}) window.publish(v) };
+      let listener;
+      window.GM_addValueChangeListener=(k,fn)=>{listener=fn;return 1};
+      window.GM_removeValueChangeListener=()=>listener=null;
+      window.receive=v=>{const old=window.saved; window.saved=v;listener?.('config',old,v,true)};
       window.GM_registerMenuCommand = (name,cb) => window.menu = cb;
       window.GM_getTab = cb => queueMicrotask(()=>cb(window.mockTab || {}));
       window.GM_saveTab = (tab,cb) => {window.mockTab=tab;queueMicrotask(cb)};
       ${closed ? '' : 'const original = Element.prototype.attachShadow; Element.prototype.attachShadow = function(){return original.call(this,{mode:"open"})};'}
-      ${script}`});
+      ${script}
+      };
+      if (!${shared}) window.setup();
+      }`});
     const button = name => page.getByRole('button',{name,exact:true});
     const visible = async (selector, yes=true) => assert.equal(await page.locator(selector).isVisible(),yes,selector);
     const goto = async url => {
@@ -48,7 +65,7 @@ async function scenario(name, fn, options = {}) {
       await page.waitForFunction(() => !!window.menu);
     };
     const route = path => page.evaluate(p => history.pushState(null,'',p),path);
-    await fn({page,button,visible,goto,route,requests});
+    await fn({page,button,visible,goto,route,requests,ctx});
     assert.deepEqual(errors,[]);
     assert(requests.every(x => x.startsWith('https://') && !x.includes('api.bilibili.com')));
     console.log('PASS',name);
@@ -67,7 +84,7 @@ try {
         const press = name => mobile ? button(name).tap() : button(name).click();
         await press('打开 FocusWeb 设置');
         await press('开启专注预设');
-        assert.equal(await page.evaluate(()=>JSON.parse(saved).mobileBlock),false);
+        assert.equal(await page.evaluate(()=>JSON.parse(saved).rules.length),0);
         assert.equal(await page.evaluate(()=>{const d=document.querySelector('html>div').shadowRoot.querySelector('dialog');return d.scrollWidth<=d.clientWidth && d.clientWidth<=innerWidth}),true);
         await press('关闭');
         await visible('#home',false);
@@ -88,10 +105,10 @@ try {
         assert.equal(requests.length,1);
       },{mobile});
   }
-  await scenario('closed shadow / no unrelated floating button / menu',async({page,goto})=>{
+  await scenario('closed shadow / ordinary website button / menu',async({page,goto})=>{
     await goto('https://other.test/');
     await page.locator('#app nav').waitFor();
-    assert.equal(await page.locator('html > div').count(),0);
+    assert.equal(await page.locator('html > div').count(),1);
     await page.evaluate(()=>window.menu());
     assert(await page.evaluate(()=>document.activeElement.shadowRoot === null && document.activeElement.parentNode===document.documentElement));
     await page.keyboard.press('Escape');
@@ -110,9 +127,12 @@ try {
     await button('关闭').click();
     await route('/halt/1');
     await visible('body', false);
-    await button('解除这条屏蔽').click();
+    assert.equal(await button('解除这条屏蔽').count(),0);
+    await button('申请重连').click();
+    await button('5 分钟').click();
+    await button('确认重连').click();
     await visible('#app nav');
-    assert(!await page.evaluate(()=>JSON.parse(saved).rules[0].enabled));
+    assert(await page.evaluate(()=>JSON.parse(saved).rules[0].enabled && JSON.parse(saved).rules[0].until>Date.now()));
     await page.evaluate(()=>window.menu());
     await button('备份').click();
     await button('导出 JSON').click();
@@ -121,7 +141,9 @@ try {
     await area.fill('{}');
     await button('检查导入').click();
     await page.locator('output.error').waitFor();
-    assert.deepEqual(await page.evaluate(()=>JSON.parse(saved)),JSON.parse(exported));
+    assert(!exported.includes('until'));
+    assert(await page.evaluate(()=>!!JSON.parse(saved).rules[0].until));
+    await route('/safe');
     await area.fill(exported);
     await button('检查导入').click();
     await button('确认覆盖并应用').click();
@@ -155,20 +177,34 @@ try {
     await button('保存规则').click();
     await page.waitForURL('https://t.bilibili.com/');
   });
-  await scenario('mobile-only preset on www',async({goto,button,page})=>{
-    await goto(www);
-    await button('解除这条屏蔽').tap();
+  await scenario('mobile touch / quick block / request / cancel / confirmed restore',async({goto,button,page})=>{
+    await goto('https://news.example.co.uk/');
+    await button('打开 FocusWeb 设置').tap();
+    await page.getByText('example.co.uk',{exact:true}).waitFor();
+    await button('快捷屏蔽当前网站').tap();
+    await page.getByText('当前网站 · news.example.co.uk').waitFor();
+    assert.equal(await page.locator('.end').evaluate(e=>e.scrollWidth<=e.clientWidth),true);
+    assert(await page.locator('.end').evaluate(e=>getComputedStyle(e).backgroundColor === 'rgb(24, 26, 27)' &&
+      e.lastChild.querySelector('button').textContent === '申请重连'));
+    if (process.argv.includes('--preview')) await page.screenshot({path:'test-results/mobile.png'});
+    await button('申请重连').tap();
+    assert(await button('确认重连').isDisabled());
+    await button('取消').tap();
+    await button('申请重连').tap();
+    await button('15 分钟').tap();
+    if (process.argv.includes('--preview')) await page.screenshot({path:'test-results/choose.png'});
+    await button('确认重连').tap();
     await page.locator('#app nav').waitFor();
-    assert(!await page.evaluate(()=>JSON.parse(saved).mobileBlock));
-  },{mobile:true,cfg:{...defaults(),mobileBlock:true}});
-  await scenario('desktop with phone setting / rapid bounce guard',async({page,goto,route,button})=>{
+    assert(await page.evaluate(()=>JSON.parse(saved).rules[0].until-Date.now()>895000));
+  },{mobile:true});
+  await scenario('desktop / rapid bounce guard',async({page,goto,route,button})=>{
     await goto(www);
     await page.locator('#app nav').waitFor();
     await page.evaluate(()=>window.mockTab={start:Date.now(),count:4});
     await route('/go');
     await button('管理设置').waitFor();
     assert.equal(page.url(),www+'go');
-  },{cfg:{...defaults(),mobileBlock:true,rules:[rule(www+'go','https://other.test/')]}});
+  },{cfg:{...defaults(),rules:[rule(www+'go','https://other.test/')]}});
   await scenario('settings survive reload / pin hidden / menu recovery',async({page,goto,button,visible})=>{
     await goto(www);
     await button('打开 FocusWeb 设置').click();
@@ -202,5 +238,69 @@ try {
     assert.match(await page.locator('output').innerText(),/循环/);
     assert.equal(await page.evaluate(()=>JSON.parse(saved).rules.length),1);
   },{cfg:{...defaults(),rules:[rule(m)]}});
+  await scenario('shared state / cross-host / refresh / closing / absolute live expiry',async({page,ctx,goto,button,route})=>{
+    await goto(www);
+    const sibling=await ctx.newPage();
+    sibling.setDefaultTimeout(4500);
+    const reconnect=p=>p.getByRole('button',{name:'申请重连'});
+    await sibling.goto(m+'feed');
+    await button('打开 FocusWeb 设置').click();
+    await button('快捷屏蔽当前网站').click();
+    await reconnect(sibling).waitFor();
+    if (process.argv.includes('--preview')) await page.screenshot({path:'test-results/desktop.png'});
+    await route('/video/BV001');
+    await reconnect(page).waitFor();
+    await page.reload({waitUntil:'commit'});
+    await reconnect(page).waitFor();
+    await sibling.close();
+    const reopened=await ctx.newPage();
+    reopened.setDefaultTimeout(4500);
+    await reopened.goto('https://t.bilibili.com/',{waitUntil:'commit'});
+    await reconnect(reopened).waitFor();
+    await button('申请重连').click();
+    await button('5 分钟').click();
+    await button('确认重连').click();
+    await page.locator('#app nav').waitFor();
+    await reopened.locator('#app nav').waitFor();
+    const expires=p=>p.evaluate(()=>JSON.parse(saved).rules[0].until);
+    const until=await expires(page);
+    assert.equal(await expires(reopened),until);
+    await ctx.clock.fastForward(120000);
+    await page.reload({waitUntil:'commit'});
+    await page.locator('#app nav').waitFor();
+    assert.equal(await expires(page),until);
+    const late=await ctx.newPage();
+    late.setDefaultTimeout(4500);
+    await late.goto(m+'next');
+    await late.locator('#app nav').waitFor();
+    assert.equal(await expires(late),until);
+    await ctx.clock.fastForward(181000);
+    for(const tab of [page,reopened,late]) await reconnect(tab).waitFor();
+  },{shared:true});
+  await scenario('resume after suspended timer / blocked by separate rule',async({page,button,goto,route})=>{
+    await goto(www);
+    await button('申请重连').click();
+    await button('30 分钟').click();
+    await button('确认重连').click();
+    await page.locator('#app nav').waitFor();
+    await route('/private');
+    await page.getByText('屏蔽规则 · www.bilibili.com · 具体页面').waitFor();
+    await route('/safe');
+    await page.locator('#app nav').waitFor();
+    await page.evaluate(()=>{
+      const deadline=JSON.parse(saved).rules[0].until;
+      Date.now=()=>deadline+100;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await button('申请重连').waitFor();
+  },{cfg:{...defaults(),rules:[{...rule('bilibili.com'),action:'quick',scope:'domain'},rule(www+'private')]}});
+  await scenario('stored v1 upgrade on an ordinary page',async({page,goto,button})=>{
+    await goto(www);
+    await button('打开 FocusWeb 设置').waitFor();
+    const next=await page.evaluate(()=>JSON.parse(saved));
+    assert.equal(next.version,2);
+    assert.deepEqual(next.rules,[rule(m)]);
+    assert(!('mobileBlock' in next));
+  },{cfg:{...defaults(),version:1,button:'bili',mobileBlock:true,rules:[rule(m)]}});
 } finally { await edge.close(); }
 assert.deepEqual(failures,[]);

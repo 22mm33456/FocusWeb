@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FocusWeb · 网页专注
 // @namespace    focusweb.local
-// @version      1.0.0
+// @version      1.1.0
 // @updateURL    https://raw.githubusercontent.com/22mm33456/FocusWeb/main/FocusWeb.user.js
 // @downloadURL  https://raw.githubusercontent.com/22mm33456/FocusWeb/main/FocusWeb.user.js
 // @description  本地管理网站屏蔽、重定向与哔哩哔哩推荐隐藏
@@ -11,6 +11,8 @@
 // @noframes
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        GM_addValueChangeListener
+// @grant        GM_removeValueChangeListener
 // @grant        GM_registerMenuCommand
 // @grant        GM_getTab
 // @grant        GM_saveTab

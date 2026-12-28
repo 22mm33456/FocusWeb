@@ -1,15 +1,21 @@
 if (window.top !== window || !/^https?:$/.test(location.protocol)) return;
 
 const storageKey = 'focusweb.settings.v1';
-const mobile = !!navigator.userAgentData?.mobile || /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+let timer, deadline, listener;
 let config, raw, corrupt;
 let ui, host, cleaner, curtain, waiting, bodyWait, lastURL, stopped = false, epoch = 0;
 const read = () => config;
 
-function load() {
-  raw = GM_getValue(storageKey, '');
+function load(value) {
+  raw = value;
   try {
-    config = raw === '' ? defaults() : parseConfig(raw);
+    config = raw === '' ? defaults() : parseConfig(raw, true, migrated => {
+      const upgraded = JSON.stringify(migrated);
+      if (GM_getValue(storageKey,'') === raw) {
+        GM_setValue(storageKey,upgraded);
+        raw = upgraded;
+      }
+    });
     corrupt = false;
   } catch {
     config = defaults();
@@ -75,7 +81,12 @@ function apply() {
   const ticket = ++epoch;
   lastURL = location.href;
   const url = new URL(lastURL);
-  const result = decide(config, url, mobile);
+  const result = decide(config, url);
+  clearTimeout(timer);
+  deadline = result.deadline;
+  if (deadline) {
+    timer = setTimeout(() => refresh(true), Math.max(0,Math.min(2147483647,deadline-Date.now())));
+  }
   const block = result.action === 'block';
   const pin = config.button === 'all' || (config.button === 'bili' &&
     /(^|\.)bilibili\.com\.?$/.test(url.hostname));
@@ -84,7 +95,7 @@ function apply() {
     return;
   }
   cleaner = sheet(cleaner, result.action === 'bili' ? biliCSS(config, url) : '');
-  curtain = sheet(curtain, block ? 'html{overflow:hidden!important;background:#f3f7f5!important} html>body{display:none!important}' : '');
+  curtain = sheet(curtain, block ? 'html{overflow:hidden!important;background:#181a1b!important} html>body{display:none!important}' : '');
   if (!block && !pin && !ui && result.action === 'pass') return;
   if (!document.documentElement) return onRoot(apply);
   bodyWait?.disconnect();
@@ -117,7 +128,7 @@ function apply() {
       (document.head || document.documentElement).append(meta);
     }
     if (document.body) document.querySelectorAll('video,audio').forEach(el => el.pause());
-    panel().show(false, result);
+    panel().show(false, result.restriction);
     return;
   }
   if (pin || ui) panel().show(pin);
@@ -139,22 +150,42 @@ function onRoot(fn) {
 function route() {
   if (lastURL !== location.href) apply();
 }
+function refresh(force = false) {
+  const value = GM_getValue(storageKey, '');
+  const changed = raw !== value;
+  if (changed) load(value);
+  if (changed || force || (deadline && Date.now() >= deadline)) apply();
+  if (changed) ui?.sync();
+}
+function resume() {
+  if (listener !== undefined && !document.hidden) refresh();
+}
 function start() {
-  load();
-  const site = /(^|\.)bilibili\.com\.?$/.test(location.hostname);
-  if (site || config.button === 'all' || config.rules.some(r => r.enabled) || ui) apply();
+  listener = GM_addValueChangeListener(storageKey, (key, before, after, remote) => {
+    if (remote) refresh();
+  });
+  refresh(true);
 }
 GM_registerMenuCommand('FocusWeb · 设置', () => onRoot(() => panel().open()));
 window.addEventListener('urlchange', route);
 window.addEventListener('popstate', route);
 window.addEventListener('hashchange', route);
 window.navigation?.addEventListener('currententrychange', route);
+window.addEventListener('focus',resume);
+document.addEventListener('visibilitychange',resume);
+document.addEventListener('resume',resume);
 window.addEventListener('pagehide', () => {
   ++epoch;
+  clearTimeout(timer);
+  GM_removeValueChangeListener(listener);
+  listener = undefined;
   waiting?.disconnect();
   waiting = null;
   bodyWait?.disconnect();
   bodyWait = null;
 });
-window.addEventListener('pageshow', e => { if (e.persisted) start(); });
+window.addEventListener('pageshow', e => {
+  if (e.persisted && listener === undefined) start();
+  else resume();
+});
 start();

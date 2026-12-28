@@ -1,6 +1,8 @@
+import { siteFor } from './site.mjs';
+
 export const defaults = () => ({
-  version: 1, paused: false, button: 'bili',
-  home: false, related: false, mobileBlock: false, rules: []
+  version: 2, paused: false, button: 'all',
+  home: false, related: false, rules: []
 });
 
 export const scopes = {
@@ -21,7 +23,7 @@ function address(value, hostOnly = false) {
   check(typeof value === 'string' && value.trim() && value.length <= 2048, '请填写地址，最多 2048 字符。');
   const input = value.trim();
   check(!/[\s\\\u0000-\u001f\u007f]/.test(input), '地址不能含空白、控制字符或反斜杠。');
-  if (hostOnly) check(!/[\/?#@:%]/.test(input), '请只填域名，不含协议、端口或路径。');
+  if (hostOnly) check(!/[\/?#@:%]/.test(input) || /^\[[a-f0-9:.]+\]$/i.test(input), '请只填域名，不含协议、端口或路径。');
   const full = hostOnly ? 'https://' + input : input;
   check(/^https?:\/\/[^/?#]+/i.test(full) && !/^https?:\/\/[^/?#]*@/i.test(full),
     '请输入完整的 http:// 或 https:// 地址，不含账号密码。');
@@ -36,14 +38,25 @@ function address(value, hostOnly = false) {
 }
 
 function normalizeRule(rule) {
-  shape(rule, ['action','scope','from','to','enabled']);
+  const timed = rule != null && Object.hasOwn(rule,'until');
+  shape(rule, ['action','scope','from','to','enabled', ...(timed ? ['until'] : [])]);
   const {action, scope, from, to, enabled} = rule;
-  check(['block','redirect'].includes(action) && Object.hasOwn(scopes, scope) &&
+  check(['quick','block','redirect'].includes(action) && Object.hasOwn(scopes, scope) &&
     typeof scope === 'string' && typeof enabled === 'boolean', '规则类型或开关有误。');
   const isHost = scope === 'host' || scope === 'domain';
   const src = address(from, isHost);
   if (scope === 'prefix') check(!/[?#]/.test(src.href), '路径前缀不能含参数或锚点。');
   const result = {action, scope, from: isHost ? src.hostname : src.href, to: '', enabled};
+  if (action === 'quick') {
+    const site = siteFor(src.hostname);
+    check(scope === 'host' || (scope === 'domain' && site.scope === scope && site.from === result.from),
+      '快捷屏蔽范围不是可识别的独立站点。');
+  }
+  if (timed) {
+    check(action !== 'redirect' && enabled && Number.isSafeInteger(rule.until) && rule.until > 0,
+      '临时授权无效。');
+    result.until = rule.until;
+  }
   if (action === 'redirect') {
     const target = address(to);
     result.to = target.href;
@@ -70,8 +83,8 @@ export function matches(rule, url) {
 
 export function validate(config) {
   shape(config, Object.keys(defaults()));
-  check(config.version === 1, '不支持此配置版本。');
-  check(['paused','home','related','mobileBlock'].every(k => typeof config[k] === 'boolean') &&
+  check(config.version === 2, '不支持此配置版本。');
+  check(['paused','home','related'].every(k => typeof config[k] === 'boolean') &&
     ['bili','all','none'].includes(config.button), '开关或浮钮范围不合法。');
   check(Array.isArray(config.rules) && config.rules.length <= 300, '规则应为数组，最多 300 条。');
   const seen = new Set();
@@ -101,24 +114,52 @@ export function validate(config) {
   return {...config, rules};
 }
 
-export function parseConfig(json) {
+export function parseConfig(json, local = false, onUpgrade) {
   check(typeof json === 'string' && json.length <= 2000000, '配置文本过长。');
   let obj;
   try { obj = JSON.parse(json); } catch { throw Error('JSON 格式错误，请检查括号和引号。'); }
-  return validate(obj);
+  // 一次性升级本地配置。旧手机开关不转换为任何屏蔽规则。
+  const upgrading = local && obj?.version === 1 && typeof obj.mobileBlock === 'boolean';
+  if (upgrading) {
+    delete obj.mobileBlock;
+    obj.version = 2;
+    if (obj.button === 'bili') obj.button = 'all';
+  }
+  const config = validate(obj);
+  check(local || !config.rules.some(r => r.until), '不能导入临时授权，请使用导出的备份。');
+  if (upgrading) onUpgrade?.(config);
+  return config;
 }
 
-export function decide(config, url, mobile) {
+export function permanent(rule) {
+  const {until, ...rest} = rule;
+  return rest;
+}
+
+export function quickBlock(config, site) {
+  const list = [...config.rules];
+  const index = list.findIndex(r => r.action === 'quick' && r.from === site.from && r.scope === site.scope);
+  list[index < 0 ? list.length : index] = {...site, action:'quick', enabled:true, to:''};
+  return {...config, paused:false, rules:list};
+}
+
+export const durations = [5,15,30,60];
+export function reconnect(config, rule, minutes, now = Date.now()) {
+  check(durations.includes(minutes) && rule.enabled && rule.action !== 'redirect' &&
+    config.rules.includes(rule) && !(rule.until > now), '请选择时长或重新检查当前限制。');
+  return {...config, rules:config.rules.map(r => r === rule ? {...r,until:now + minutes*60000} : r)};
+}
+
+export function decide(config, url, now = Date.now()) {
   if (config.paused || !['http:', 'https:'].includes(url.protocol)) return {action: 'pass'};
   const site = url.hostname.replace(/\.$/, '');
   const bili = site === 'bilibili.com' || site.endsWith('.bilibili.com');
-  if (bili && mobile && config.mobileBlock) return {action: 'block', mobile: true};
-  let jump;
+  let jump, deadline;
   for (const rule of config.rules) {
     if (!rule.enabled || !matches(rule, url)) continue;
-    if (rule.action === 'block') return rule;
-    jump ||= rule;
+    if (rule.action === 'redirect') jump ||= rule;
+    else if (rule.until > now) deadline = Math.min(deadline ?? Infinity,rule.until);
+    else return {action:'block',restriction:rule};
   }
-  if (jump) return jump;
-  return {action: bili ? 'bili' : 'pass'};
+  return {...(jump || {action: bili ? 'bili' : 'pass'}), deadline};
 }
